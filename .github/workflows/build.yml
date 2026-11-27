@@ -94,3 +94,43 @@ jobs:
               exit 1
             fi
           done
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        run: xcodegen generate
+
+      - name: Build Clario IPA
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Clario.xcodeproj \
+            -scheme Clario \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package Clario IPA
+        working-directory: ${{ steps.workspace.outputs.dir }}
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Clario.app Payload/
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/Clario.ipa" Payload
+          test -s "$GITHUB_WORKSPACE/Clario.ipa"
+          unzip -t "$GITHUB_WORKSPACE/Clario.ipa"
+
+      - name: Upload Clario IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clario-Unsigned-IPA
+          path: ${{ github.workspace }}/Clario.ipa
+          if-no-files-found: error
+          retention-days: 14
