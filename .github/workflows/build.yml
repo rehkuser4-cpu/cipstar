@@ -1,5 +1,5 @@
 
-name: Build TypeLuxe 3 IPA
+name: Build TypeLuxe 5 IPA
 
 on:
   workflow_dispatch:
@@ -16,15 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract TypeLuxe 3
+      - name: Extract TypeLuxe 5
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name 'TypeLuxe_3_Source.zip' -print -quit)
+          ZIP=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name 'TypeLuxe_5_Source.zip' -print -quit)
 
           if [[ -z "$ZIP" ]]; then
-            echo "::error::TypeLuxe_3_Source.zip not found"
+            echo "::error::TypeLuxe_5_Source.zip not found"
             exit 1
           fi
 
@@ -35,11 +35,25 @@ jobs:
           PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
 
           if [[ -z "$PROJECT" ]]; then
-            echo "::error::TypeLuxe.xcodeproj not found"
+            echo "::error::Xcode project not found"
             exit 1
           fi
 
           echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+
+      - name: Generate Mega Library
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 -m venv "$RUNNER_TEMP/art-env"
+
+          "$RUNNER_TEMP/art-env/bin/pip" install pillow numpy
+
+          "$RUNNER_TEMP/art-env/bin/python" \
+            "$(dirname "$PROJECT")/Tools/generate_library.py"
+
+          test "$(find "$(dirname "$PROJECT")/TypeLuxe/Assets.xcassets" -type d -name 'mega*.imageset' | wc -l | tr -d ' ')" = 2400
 
       - name: Configure Xcode
         shell: bash
@@ -47,9 +61,10 @@ jobs:
           if [ -d /Applications/Xcode_16.4.app ]; then
             sudo xcode-select -s /Applications/Xcode_16.4.app
           fi
+
           xcodebuild -version
 
-      - name: Build TypeLuxe
+      - name: Build TypeLuxe 5
         shell: bash
         run: |
           set -eo pipefail
@@ -71,24 +86,25 @@ jobs:
         run: |
           set -euo pipefail
 
+          APP="$RUNNER_TEMP/typeluxe-build/Build/Products/Release-iphoneos/TypeLuxe.app"
+
+          test -d "$APP"
+          test -f "$APP/Assets.car"
+
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
 
-          cp -R "$RUNNER_TEMP/typeluxe-build/Build/Products/Release-iphoneos/TypeLuxe.app" \
-            "$RUNNER_TEMP/ipa/Payload/"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
 
           cd "$RUNNER_TEMP/ipa"
 
-          find Payload/TypeLuxe.app \
-            -name LaunchScreen.storyboardc \
-            -print -quit | grep -q .
-
-          /usr/bin/zip -qry "$GITHUB_WORKSPACE/TypeLuxe.ipa" Payload
+          /usr/bin/zip -qry \
+            "$GITHUB_WORKSPACE/TypeLuxe.ipa" Payload
 
           unzip -t "$GITHUB_WORKSPACE/TypeLuxe.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TypeLuxe-3-IPA
+          name: TypeLuxe-5-IPA
           path: TypeLuxe.ipa
           if-no-files-found: error
