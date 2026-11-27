@@ -1,128 +1,192 @@
 
-name: Build CipStar IPA
+name: Build Unsigned Clario IPA
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main, master ]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-ipa:
+    name: Build Unsigned iOS IPA (ARM64)
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip project
+      - name: Select Xcode 16.4
         run: |
-          mkdir -p source
-          
-      - name: Unzip project
-        run: |
-          mkdir -p source
-          unzip -o -q CipStar_Source_Fixed.zip -d source
-          find source -maxdepth 4 -print
+          if [ -d "/Applications/Xcode_16.4.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_16.4.app/Contents/Developer"
+            echo "Selected Xcode 16.4"
+          else
+            echo "::warning::Xcode 16.4 not found"
+            ls -d /Applications/Xcode*.app || true
+            SELECTED=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$SELECTED" ]; then
+              sudo xcode-select -s "$SELECTED/Contents/Developer"
+            else
+              echo "::error::No compatible Xcode 16 installation found."
+              exit 1
+            fi
+          fi
+          xcodebuild -version
 
+      - name: Locate and extract Clario project
+        id: locate
+        run: |
+          if [ -f "project.yml" ]; then
+            echo "project_dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "Clario_Source.zip" ] || [ -f "CipStar_Source_Fixed.zip" ]; then
+            ARCHIVE="Clario_Source.zip"
+            if [ ! -f "$ARCHIVE" ]; then
+              ARCHIVE="CipStar_Source_Fixed.zip"
+            fi
+
+            mkdir -p build_src
+            unzip -tq "$ARCHIVE"
+            unzip -q -o "$ARCHIVE" -d build_src
+
+            PROJECT_YML=$(find build_src -maxdepth 3 -name "project.yml" -print -quit)
+
+            if [ -z "$PROJECT_YML" ]; then
+              echo "::error::project.yml not found."
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$PROJECT_YML")
+
+            if [ ! -f "$PROJECT_DIR/scripts/prepare_models.py" ] || [ ! -d "$PROJECT_DIR/Clario" ]; then
+              echo "::error::Archive is not a Clario source project."
+              exit 1
+            fi
+
+            echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+            echo "Extracted project: $PROJECT_DIR"
+          else
+            PROJECT_YML=$(find . -maxdepth 3 -name "project.yml" | head -n 1)
+
+            if [ -z "$PROJECT_YML" ]; then
+              echo "::error::Clario project not found."
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$PROJECT_YML")
+            echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "**/scripts/requirements.txt"
+
+      - name: Cache Core ML models
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.locate.outputs.project_dir }}/Clario/Resources/Models/*.mlpackage
+            ${{ steps.locate.outputs.project_dir }}/.model_cache
+          key: clario-coreml-models-v2-${{ runner.arch }}-${{ hashFiles('**/scripts/prepare_models.py', '**/scripts/requirements.txt') }}
+
+      - name: Download and prepare AI models
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r scripts/requirements.txt
+          python3 scripts/prepare_models.py --output-dir Clario/Resources/Models
+
+      - name: Verify AI models
+        working-directory: ${{ steps.locate.outputs.project_dir }}
+        run: |
+          REQUIRED_MODELS=(
+            "RealESRGANGeneralX4v3.mlpackage"
+            "RealESRGANGeneralBalancedX4v3.mlpackage"
+            "RealESRGANCompactFastX4v3.mlpackage"
+            "IFRNetSmallVFI.mlpackage"
+          )
+
+          for m in "${REQUIRED_MODELS[@]}"; do
+            if [ ! -d "Clario/Resources/Models/$m" ]; then
+              echo "::error::Required AI model missing: $m"
+              exit 1
+            fi
+            echo "Verified AI model: $m"
+          done
 
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
+          xcodegen --version
 
-      - name: Prepare Xcode project
+      - name: Generate Xcode project
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          PROJECT=$(find source -type d -name "CipStar.xcodeproj" -print -quit)
+          xcodegen generate --spec project.yml
+          ls -la Clario.xcodeproj
 
-          if [ -z "$PROJECT" ]; then
-            SPEC=$(find source -type f -name "project.yml" -print -quit)
-
-            if [ -n "$SPEC" ]; then
-              cd "$(dirname "$SPEC")"
-              xcodegen generate
-              cd "$GITHUB_WORKSPACE"
-            fi
-
-            PROJECT=$(find source -type d -name "*.xcodeproj" -print -quit)
-          fi
-
-          if [ -z "$PROJECT" ]; then
-            echo "ERROR: Xcode project not found"
-            exit 1
-          fi
-
-          echo "PROJECT_PATH=$GITHUB_WORKSPACE/$PROJECT" >> "$GITHUB_ENV"
-          echo "Found project: $PROJECT"
-
-      - name: Detect build scheme
+      - name: Verify Clario build scheme
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          xcodebuild -list -json -project "$PROJECT_PATH" > schemes.json
+          xcodebuild -project Clario.xcodeproj -list
 
-          SCHEME=$(python3 -c '
-          import json
-          data = json.load(open("schemes.json"))
-          schemes = data.get("project", {}).get("schemes", [])
-          if "CipStar" in schemes:
-              print("CipStar")
-          elif len(schemes) == 1:
-              print(schemes[0])
-          ')
-
-          if [ -z "$SCHEME" ]; then
-            cat schemes.json
-            echo "ERROR: Unable to select build scheme"
-            exit 1
-          fi
-
-          echo "BUILD_SCHEME=$SCHEME" >> "$GITHUB_ENV"
-          echo "Selected scheme: $SCHEME"
-
-      - name: Build IPA
+      - name: Build Clario IPA
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          set -o pipefail
-
           xcodebuild \
-            -project "$PROJECT_PATH" \
-            -scheme "$BUILD_SCHEME" \
+            -project Clario.xcodeproj \
+            -scheme Clario \
             -configuration Release \
             -sdk iphoneos \
             -destination "generic/platform=iOS" \
-            -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            -derivedDataPath DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Package IPA
+      - name: Package Clario IPA
+        working-directory: ${{ steps.locate.outputs.project_dir }}
         run: |
-          APP=$(find "$GITHUB_WORKSPACE/build/Build/Products/Release-iphoneos" \
-            -maxdepth 1 -type d -name "*.app" -print -quit)
+          APP_PATH=$(find DerivedData/Build/Products/Release-iphoneos -maxdepth 2 -name "Clario.app" | head -n 1)
 
-          if [ -z "$APP" ]; then
-            echo "ERROR: Application not found"
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::Clario.app not found."
             exit 1
           fi
 
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          mkdir -p "$GITHUB_WORKSPACE/package/Payload"
+          for MODEL in RealESRGANGeneralX4v3 RealESRGANGeneralBalancedX4v3 RealESRGANCompactFastX4v3 IFRNetSmallVFI; do
+            FOUND=$(find "$APP_PATH" -type d \( -name "$MODEL.mlmodelc" -o -name "$MODEL.mlpackage" \) -print -quit)
 
-          ditto "$APP" "$GITHUB_WORKSPACE/package/Payload/$(basename "$APP")"
+            if [ -z "$FOUND" ]; then
+              echo "::error::Missing AI model in built app: $MODEL"
+              exit 1
+            fi
+          done
 
-          cd "$GITHUB_WORKSPACE/package"
-          zip -qry "$GITHUB_WORKSPACE/output/CipStar.ipa" Payload
+          rm -rf Payload Clario.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/Clario.app
+          zip -r -y Clario.ipa Payload
+          ls -lh Clario.ipa
 
-          ls -lh "$GITHUB_WORKSPACE/output"
-
-      - name: Upload IPA
+      - name: Upload Clario IPA
         uses: actions/upload-artifact@v4
         with:
-          name: CipStar-IPA
-          path: output/CipStar.ipa
-          if-no-files-found: error
+          name: Clario-Unsigned-IPA
+          path: ${{ steps.locate.outputs.project_dir }}/Clario.ipa
           retention-days: 30
+          if-no-files-found: error
