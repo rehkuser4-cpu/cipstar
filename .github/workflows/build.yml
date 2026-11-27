@@ -1,136 +1,90 @@
-name: Build Clario Unsigned IPA
+
+name: Build TypeLuxe IPA
 
 on:
-  push:
-    branches: [ main, master ]
-  pull_request:
   workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  build-ipa:
-    name: Build Unsigned iOS IPA
+  build:
     runs-on: macos-15
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Locate or extract Clario_Source.zip
-        id: workspace
+      - name: Locate or extract TypeLuxe
+        shell: bash
         run: |
           set -euo pipefail
-          if [ -f "project.yml" ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
-          elif [ -f "Clario_Source.zip" ]; then
-            rm -rf extracted_source
-            mkdir -p extracted_source
-            unzip -q Clario_Source.zip -d extracted_source
-            if [ -f "extracted_source/project.yml" ]; then
-              echo "dir=extracted_source" >> "$GITHUB_OUTPUT"
-            elif [ -f "extracted_source/Clario/project.yml" ]; then
-              echo "dir=extracted_source/Clario" >> "$GITHUB_OUTPUT"
-            else
-              echo "ERROR: project.yml not found inside Clario_Source.zip" >&2
+          ROOT="$GITHUB_WORKSPACE"
+          PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
+
+          if [[ -z "$PROJECT" ]]; then
+            ZIP=$(find "$ROOT" -maxdepth 3 -type f -iname 'TypeLuxe*.zip' -print -quit)
+
+            if [[ -z "$ZIP" ]]; then
+              echo '::error::Upload TypeLuxe_Source.zip to the repository.'
               exit 1
             fi
-          else
-            echo "ERROR: Neither project.yml nor Clario_Source.zip was found in the repository root." >&2
+
+            ROOT="$RUNNER_TEMP/typeluxe-source"
+            mkdir -p "$ROOT"
+            unzip -q "$ZIP" -d "$ROOT"
+            PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
+          fi
+
+          if [[ -z "$PROJECT" ]]; then
+            echo '::error::TypeLuxe.xcodeproj not found.'
             exit 1
           fi
 
-      - name: Select Xcode 16.4
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+
+      - name: Build native iOS app
+        shell: bash
         run: |
-          set -euo pipefail
-          if [ -d "/Applications/Xcode_16.4.app/Contents/Developer" ]; then
-            sudo xcode-select -s "/Applications/Xcode_16.4.app/Contents/Developer"
-          else
-            echo "::warning::Xcode 16.4 not found at /Applications/Xcode_16.4.app; checking available Xcode installations."
-            ls -d /Applications/Xcode*.app || true
-            LATEST=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
-            if [ -n "$LATEST" ]; then
-              sudo xcode-select -s "$LATEST/Contents/Developer"
-            else
-              echo "ERROR: No compatible Xcode 16.x installation found on this runner." >&2
-              exit 1
-            fi
+          set -eo pipefail
+
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
           fi
+
           xcodebuild -version
 
-      - name: Set up Python 3.11 for Core ML model conversion
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Cache downloaded weights and converted Core ML packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.workspace.outputs.dir }}/.model-cache
-            ~/.cache/pip
-          key: clario-models-v1-${{ hashFiles('**/ModelPreparation/models_manifest.json', '**/ModelPreparation/architectures.py', '**/ModelPreparation/prepare_models.py', '**/ModelPreparation/requirements.txt') }}
-          restore-keys: |
-            clario-models-v1-
-
-      - name: Install Python model preparation dependencies
-        working-directory: ${{ steps.workspace.outputs.dir }}
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r ModelPreparation/requirements.txt
-
-      - name: Prepare, validate, and compile Core ML AI models
-        working-directory: ${{ steps.workspace.outputs.dir }}
-        run: |
-          python3 ModelPreparation/prepare_models.py \
-            --cache .model-cache \
-            --out Clario/Resources/Models
-
-      - name: Verify compiled Core ML models
-        working-directory: ${{ steps.workspace.outputs.dir }}
-        run: |
-          set -euo pipefail
-          for name in SRCompactLow SRCompactStandard SRCompactStrong SRQuality RIFEFlow_512x288 RIFEFlow_288x512 RIFEFlow_1024x576 RIFEFlow_576x1024; do
-            if [ ! -d "Clario/Resources/Models/${name}.mlmodelc" ]; then
-              echo "ERROR: Missing compiled model Clario/Resources/Models/${name}.mlmodelc" >&2
-              exit 1
-            fi
-          done
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        working-directory: ${{ steps.workspace.outputs.dir }}
-        run: xcodegen generate
-
-      - name: Build Clario IPA
-        working-directory: ${{ steps.workspace.outputs.dir }}
-        run: |
-          set -euo pipefail
           xcodebuild \
-            -project Clario.xcodeproj \
-            -scheme Clario \
+            -project "$PROJECT" \
+            -scheme TypeLuxe \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            ARCHS=arm64 \
+            -derivedDataPath "$RUNNER_TEMP/typeluxe-build" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            ARCHS=arm64 \
             build
 
-      - name: Package Clario IPA
-        working-directory: ${{ steps.workspace.outputs.dir }}
+      - name: Package unsigned IPA
+        shell: bash
         run: |
           set -euo pipefail
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/Clario.app Payload/
-          /usr/bin/zip -qry "$GITHUB_WORKSPACE/Clario.ipa" Payload
-          test -s "$GITHUB_WORKSPACE/Clario.ipa"
-          unzip -t "$GITHUB_WORKSPACE/Clario.ipa"
 
-      - name: Upload Clario IPA
-        uses: actions/upload-artifact@v4
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+
+          cp -R "$RUNNER_TEMP/typeluxe-build/Build/Products/Release-iphoneos/TypeLuxe.app" \
+            "$RUNNER_TEMP/ipa/Payload/"
+
+          cd "$RUNNER_TEMP/ipa"
+
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/TypeLuxe.ipa" Payload
+
+          unzip -t "$GITHUB_WORKSPACE/TypeLuxe.ipa"
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: Clario-Unsigned-IPA
-          path: ${{ github.workspace }}/Clario.ipa
+          name: TypeLuxe-IPA
+          path: TypeLuxe.ipa
           if-no-files-found: error
-          retention-days: 14
