@@ -22,8 +22,13 @@ jobs:
       - name: Unzip project
         run: |
           mkdir -p source
-          unzip -o -q CipStar_Source.zip -d source || [ "$?" -eq 1 ]
+          
+      - name: Unzip project
+        run: |
+          mkdir -p source
+          unzip -o -q CipStar_Source_Fixed.zip -d source
           find source -maxdepth 4 -print
+
 
       - name: Install XcodeGen
         run: |
