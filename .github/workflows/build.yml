@@ -1,5 +1,5 @@
 
-name: Build TypeLuxe IPA
+name: Build TypeLuxe 3 IPA
 
 on:
   workflow_dispatch:
@@ -16,44 +16,43 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Locate or extract TypeLuxe
+      - name: Extract TypeLuxe 3
         shell: bash
         run: |
           set -euo pipefail
-          ROOT="$GITHUB_WORKSPACE"
+
+          ZIP=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name 'TypeLuxe_3_Source.zip' -print -quit)
+
+          if [[ -z "$ZIP" ]]; then
+            echo "::error::TypeLuxe_3_Source.zip not found"
+            exit 1
+          fi
+
+          ROOT="$RUNNER_TEMP/typeluxe-source"
+          mkdir -p "$ROOT"
+          unzip -q "$ZIP" -d "$ROOT"
+
           PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
 
           if [[ -z "$PROJECT" ]]; then
-            ZIP=$(find "$ROOT" -maxdepth 3 -type f -iname 'TypeLuxe*.zip' -print -quit)
-
-            if [[ -z "$ZIP" ]]; then
-              echo '::error::Upload TypeLuxe_Source.zip to the repository.'
-              exit 1
-            fi
-
-            ROOT="$RUNNER_TEMP/typeluxe-source"
-            mkdir -p "$ROOT"
-            unzip -q "$ZIP" -d "$ROOT"
-            PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
-          fi
-
-          if [[ -z "$PROJECT" ]]; then
-            echo '::error::TypeLuxe.xcodeproj not found.'
+            echo "::error::TypeLuxe.xcodeproj not found"
             exit 1
           fi
 
           echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
 
-      - name: Build native iOS app
+      - name: Configure Xcode
         shell: bash
         run: |
-          set -eo pipefail
-
           if [ -d /Applications/Xcode_16.4.app ]; then
             sudo xcode-select -s /Applications/Xcode_16.4.app
           fi
-
           xcodebuild -version
+
+      - name: Build TypeLuxe
+        shell: bash
+        run: |
+          set -eo pipefail
 
           xcodebuild \
             -project "$PROJECT" \
@@ -67,7 +66,7 @@ jobs:
             ARCHS=arm64 \
             build
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         shell: bash
         run: |
           set -euo pipefail
@@ -79,12 +78,17 @@ jobs:
 
           cd "$RUNNER_TEMP/ipa"
 
+          find Payload/TypeLuxe.app \
+            -name LaunchScreen.storyboardc \
+            -print -quit | grep -q .
+
           /usr/bin/zip -qry "$GITHUB_WORKSPACE/TypeLuxe.ipa" Payload
 
           unzip -t "$GITHUB_WORKSPACE/TypeLuxe.ipa"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
         with:
-          name: TypeLuxe-IPA
+          name: TypeLuxe-3-IPA
           path: TypeLuxe.ipa
           if-no-files-found: error
