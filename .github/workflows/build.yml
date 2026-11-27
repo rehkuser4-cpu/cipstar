@@ -1,5 +1,5 @@
 
-name: Build TypeLuxe 5 IPA
+name: Build ApexBall IPA
 
 on:
   workflow_dispatch:
@@ -12,84 +12,63 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract TypeLuxe 5
-        shell: bash
+      - name: Extract Source
         run: |
           set -euo pipefail
 
-          ZIP=$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f -name 'TypeLuxe_5_Source.zip' -print -quit)
+          ROOT="$RUNNER_TEMP/apex-source"
 
-          if [[ -z "$ZIP" ]]; then
-            echo "::error::TypeLuxe_5_Source.zip not found"
-            exit 1
-          fi
-
-          ROOT="$RUNNER_TEMP/typeluxe-source"
           mkdir -p "$ROOT"
-          unzip -q "$ZIP" -d "$ROOT"
 
-          PROJECT=$(find "$ROOT" -type d -name TypeLuxe.xcodeproj -print -quit)
+          unzip -q ApexBall_Source.zip -d "$ROOT"
 
-          if [[ -z "$PROJECT" ]]; then
-            echo "::error::Xcode project not found"
-            exit 1
-          fi
+          PROJECT=$(find "$ROOT" -type d -name ApexBall.xcodeproj -print -quit)
+
+          test -n "$PROJECT"
 
           echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
 
-      - name: Generate Mega Library
-        shell: bash
+      - name: Test Game Physics
         run: |
           set -euo pipefail
 
-          python3 -m venv "$RUNNER_TEMP/art-env"
+          ROOT=$(dirname "$PROJECT")
 
-          "$RUNNER_TEMP/art-env/bin/pip" install pillow numpy
+          swiftc \
+            "$ROOT/ApexBall/Physics.swift" \
+            "$ROOT/Tests/main.swift" \
+            -o "$RUNNER_TEMP/physics-test"
 
-          "$RUNNER_TEMP/art-env/bin/python" \
-            "$(dirname "$PROJECT")/Tools/generate_library.py"
+          "$RUNNER_TEMP/physics-test"
 
-          test "$(find "$(dirname "$PROJECT")/TypeLuxe/Assets.xcassets" -type d -name 'mega*.imageset' | wc -l | tr -d ' ')" = 2400
-
-      - name: Configure Xcode
-        shell: bash
-        run: |
-          if [ -d /Applications/Xcode_16.4.app ]; then
-            sudo xcode-select -s /Applications/Xcode_16.4.app
-          fi
-
-          xcodebuild -version
-
-      - name: Build TypeLuxe 5
-        shell: bash
+      - name: Build Game
         run: |
           set -eo pipefail
 
           xcodebuild \
             -project "$PROJECT" \
-            -scheme TypeLuxe \
+            -scheme ApexBall \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/typeluxe-build" \
+            -derivedDataPath "$RUNNER_TEMP/apex-build" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             ARCHS=arm64 \
-            build
+            build 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Package IPA
-        shell: bash
         run: |
           set -euo pipefail
 
-          APP="$RUNNER_TEMP/typeluxe-build/Build/Products/Release-iphoneos/TypeLuxe.app"
+          APP="$RUNNER_TEMP/apex-build/Build/Products/Release-iphoneos/ApexBall.app"
 
           test -d "$APP"
-          test -f "$APP/Assets.car"
 
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
 
@@ -97,14 +76,18 @@ jobs:
 
           cd "$RUNNER_TEMP/ipa"
 
-          /usr/bin/zip -qry \
-            "$GITHUB_WORKSPACE/TypeLuxe.ipa" Payload
-
-          unzip -t "$GITHUB_WORKSPACE/TypeLuxe.ipa"
+          zip -qry "$GITHUB_WORKSPACE/ApexBall.ipa" Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TypeLuxe-5-IPA
-          path: TypeLuxe.ipa
-          if-no-files-found: error
+          name: ApexBall-IPA
+          path: ApexBall.ipa
+
+      - name: Save Error Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-Errors
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
