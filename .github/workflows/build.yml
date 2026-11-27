@@ -1,0 +1,123 @@
+
+name: Build CipStar IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          mkdir -p source
+          unzip -o -q CipStar_Source.zip -d source || [ "$?" -eq 1 ]
+          find source -maxdepth 4 -print
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - name: Prepare Xcode project
+        run: |
+          PROJECT=$(find source -type d -name "CipStar.xcodeproj" -print -quit)
+
+          if [ -z "$PROJECT" ]; then
+            SPEC=$(find source -type f -name "project.yml" -print -quit)
+
+            if [ -n "$SPEC" ]; then
+              cd "$(dirname "$SPEC")"
+              xcodegen generate
+              cd "$GITHUB_WORKSPACE"
+            fi
+
+            PROJECT=$(find source -type d -name "*.xcodeproj" -print -quit)
+          fi
+
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: Xcode project not found"
+            exit 1
+          fi
+
+          echo "PROJECT_PATH=$GITHUB_WORKSPACE/$PROJECT" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT"
+
+      - name: Detect build scheme
+        run: |
+          xcodebuild -list -json -project "$PROJECT_PATH" > schemes.json
+
+          SCHEME=$(python3 -c '
+          import json
+          data = json.load(open("schemes.json"))
+          schemes = data.get("project", {}).get("schemes", [])
+          if "CipStar" in schemes:
+              print("CipStar")
+          elif len(schemes) == 1:
+              print(schemes[0])
+          ')
+
+          if [ -z "$SCHEME" ]; then
+            cat schemes.json
+            echo "ERROR: Unable to select build scheme"
+            exit 1
+          fi
+
+          echo "BUILD_SCHEME=$SCHEME" >> "$GITHUB_ENV"
+          echo "Selected scheme: $SCHEME"
+
+      - name: Build IPA
+        run: |
+          set -o pipefail
+
+          xcodebuild \
+            -project "$PROJECT_PATH" \
+            -scheme "$BUILD_SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$GITHUB_WORKSPACE/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find "$GITHUB_WORKSPACE/build/Build/Products/Release-iphoneos" \
+            -maxdepth 1 -type d -name "*.app" -print -quit)
+
+          if [ -z "$APP" ]; then
+            echo "ERROR: Application not found"
+            exit 1
+          fi
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          mkdir -p "$GITHUB_WORKSPACE/package/Payload"
+
+          ditto "$APP" "$GITHUB_WORKSPACE/package/Payload/$(basename "$APP")"
+
+          cd "$GITHUB_WORKSPACE/package"
+          zip -qry "$GITHUB_WORKSPACE/output/CipStar.ipa" Payload
+
+          ls -lh "$GITHUB_WORKSPACE/output"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CipStar-IPA
+          path: output/CipStar.ipa
+          if-no-files-found: error
+          retention-days: 30
